@@ -1,137 +1,147 @@
 import pytest
-from django.test import Client
 from django.db import connection
 from django_tenants.test.client import TenantClient
-from django_tenants.utils import get_public_schema_name
+from django_multitenant.utils import unset_current_tenant
 
-# Assuming your tenant model is Client from shared_app
-# Adjust imports based on your actual project structure
 from shared_app.models import Client as Tenant, Domain
-from ..models import Member
+from tenant_app.models import Member, Region
+from tenant_app.context import client_region_context
 
-@pytest.fixture(scope='function') # Use 'function' scope for isolation between tests
+
+@pytest.fixture(scope="function")
 def test_tenant(db, django_db_blocker):
-    """
-    Creates a tenant for testing within a transaction.
-    Relies on the 'db' fixture from pytest-django.
-    """
-    # Ensure we're in the public schema before creating tenants
     connection.set_schema_to_public()
-    tenant_domain = 'test' # Define domain here to reuse
+    tenant_domain = "test"
     with django_db_blocker.unblock():
-        # Create the tenant
-        tenant = Tenant.objects.create(
-            schema_name='test',
-            name='Test Tenant'
-            # Add any other required fields for your Tenant model
-        )
-        # Add a domain for the tenant
-        Domain.objects.create(
-            tenant=tenant,
-            domain=tenant_domain, # Use the variable
-            is_primary=True
-        )
-    # Store the domain on the tenant object for the client fixture to use
-    tenant.test_domain = tenant_domain
-    yield tenant
-    # Ensure schema is reset if any direct connection manipulation happened post-yield
-    connection.set_schema_to_public()
-
-@pytest.fixture(scope='function')
-def another_tenant(db, django_db_blocker):
-    """
-    Creates a second tenant for isolation testing.
-    Relies on the 'db' fixture from pytest-django.
-    """
-    # Ensure we're in the public schema before creating tenants
-    connection.set_schema_to_public()
-    tenant_domain = 'another' # Different domain from test_tenant
-    with django_db_blocker.unblock():
-        # Create the tenant with a different schema_name
-        tenant = Tenant.objects.create(
-            schema_name='another',
-            name='Another Test Tenant'
-        )
-        # Add a domain for the second tenant
+        tenant = Tenant.objects.create(schema_name="test", name="Test Tenant")
         Domain.objects.create(
             tenant=tenant,
             domain=tenant_domain,
-            is_primary=True
+            is_primary=True,
         )
-    # Store the domain on the tenant object for the client fixture to use
     tenant.test_domain = tenant_domain
     yield tenant
-    # Teardown handled by transaction rollback and schema reset
+    unset_current_tenant()
     connection.set_schema_to_public()
+
+
+@pytest.fixture(scope="function")
+def another_tenant(db, django_db_blocker):
+    connection.set_schema_to_public()
+    tenant_domain = "another"
+    with django_db_blocker.unblock():
+        tenant = Tenant.objects.create(schema_name="another", name="Another Test Tenant")
+        Domain.objects.create(
+            tenant=tenant,
+            domain=tenant_domain,
+            is_primary=True,
+        )
+    tenant.test_domain = tenant_domain
+    yield tenant
+    unset_current_tenant()
+    connection.set_schema_to_public()
+
+
+@pytest.fixture
+def region_wa(test_tenant):
+    connection.set_tenant(test_tenant)
+    unset_current_tenant()
+    region, _ = Region.objects.get_or_create(
+        code="washington",
+        defaults={"name": "Washington"},
+    )
+    connection.set_schema_to_public()
+    return region
+
+
+@pytest.fixture
+def region_or(test_tenant):
+    connection.set_tenant(test_tenant)
+    unset_current_tenant()
+    region, _ = Region.objects.get_or_create(
+        code="oregon",
+        defaults={"name": "Oregon"},
+    )
+    connection.set_schema_to_public()
+    return region
+
+
+@pytest.fixture
+def another_region_wa(another_tenant):
+    connection.set_tenant(another_tenant)
+    unset_current_tenant()
+    region, _ = Region.objects.get_or_create(
+        code="washington",
+        defaults={"name": "Washington"},
+    )
+    connection.set_schema_to_public()
+    return region
+
 
 @pytest.fixture
 def tenant_client(test_tenant):
-    """
-    Provides a Django test client configured for the specific test tenant.
-    Uses TenantClient to ensure tenant routing works correctly.
-    """
-    # Use TenantClient instead of the standard Client
     client = TenantClient(test_tenant)
-    
-    # Set SERVER_NAME so the middleware can identify the tenant by domain
-    client.defaults['SERVER_NAME'] = test_tenant.test_domain
+    client.defaults["SERVER_NAME"] = test_tenant.test_domain
     yield client
-    # Reset connection after test finishes using the client
+    unset_current_tenant()
     connection.set_schema_to_public()
+
 
 @pytest.fixture
 def another_tenant_client(another_tenant):
-    """
-    Provides a Django test client configured for the second test tenant.
-    Similar to tenant_client but for testing cross-tenant scenarios.
-    """
     client = TenantClient(another_tenant)
-    client.defaults['SERVER_NAME'] = another_tenant.test_domain
+    client.defaults["SERVER_NAME"] = another_tenant.test_domain
     yield client
+    unset_current_tenant()
     connection.set_schema_to_public()
+
+
+def region_api_url(tenant_domain, region_code, path="members"):
+    """Build /client/{domain}/{region}/api/{path}."""
+    return f"/client/{tenant_domain}/{region_code}/api/{path}"
+
 
 @pytest.fixture
-def member1(test_tenant):
-    """Creates the first Member instance within the test tenant's schema."""
-    connection.set_tenant(test_tenant)
-    member = Member.objects.create(
-        name="Test User 1",
-        email="test1@example.com",
-        phone="123-456-7890"
-    )
-    connection.set_schema_to_public()
+def member1(test_tenant, region_wa):
+    with client_region_context(test_tenant, region_wa):
+        member = Member.objects.create(
+            region=region_wa,
+            name="Test User 1",
+            email="test1@example.com",
+            phone="123-456-7890",
+        )
     return member
+
 
 @pytest.fixture
-def member2(test_tenant):
-    """Creates the second Member instance within the test tenant's schema."""
-    connection.set_tenant(test_tenant)
-    member = Member.objects.create(
-        name="Test User 2",
-        email="test2@example.com",
-        phone="098-765-4321"
-    )
-    connection.set_schema_to_public()
+def member2(test_tenant, region_wa):
+    with client_region_context(test_tenant, region_wa):
+        member = Member.objects.create(
+            region=region_wa,
+            name="Test User 2",
+            email="test2@example.com",
+            phone="098-765-4321",
+        )
     return member
 
-# --- Fixtures for Unit Tests ---
 
 @pytest.fixture
 def member1_unit_data():
-    """Provides data for the first member for unit tests (no DB interaction)."""
     return Member(
         id=1,
         name="Test User 1",
         email="test1@example.com",
-        phone="123-456-7890"
+        phone="123-456-7890",
+        region_id=1,
     )
+
 
 @pytest.fixture
 def member2_unit_data():
-    """Provides data for the second member for unit tests (no DB interaction)."""
     return Member(
         id=2,
         name="Test User 2",
         email="test2@example.com",
-        phone="098-765-4321"
-    ) 
+        phone="098-765-4321",
+        region_id=1,
+    )

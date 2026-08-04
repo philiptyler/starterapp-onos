@@ -1,6 +1,11 @@
 # Django Multi-Tenant Application
 
-A minimal Django application with django-tenants support and Django Ninja API. Each tenant corresponds to a health insurance company, which has members (members of the health plan). Using django-tenants, the tenant data (e.g., members) is semi-isolated from other tenants via separate database schemas.
+A Django application with **hybrid tenancy** for health insurance platforms:
+
+1. **Client** (Aetna, Kaiser, …) → isolated PostgreSQL **schema** via django-tenants  
+2. **Region** (Washington, Oregon, …) → row-level **`tenant_id`** via django-multitenant inside that schema  
+
+Every tenant API request must include **both** client and region. There is no cross-region access.
 
 ## Prerequisites
 
@@ -30,8 +35,19 @@ python manage.py migrate_schemas --shared
 # Create a public tenant
 python manage.py create_tenant --schema_name=public --name="Public Tenant" --domain-domain=localhost --domain-is_primary=True
 
-# Create a tenant
+# Create a client (schema tenant)
 python manage.py create_tenant --schema_name=tenant1 --name="Tenant 1" --domain-domain=tenant1 --domain-is_primary=True
+
+# Create regions inside the client schema (Django shell example)
+python manage.py shell -c "
+from django.db import connection
+from shared_app.models import Client
+from tenant_app.models import Region
+client = Client.objects.get(schema_name='tenant1')
+connection.set_tenant(client)
+Region.objects.get_or_create(code='washington', defaults={'name': 'Washington'})
+Region.objects.get_or_create(code='oregon', defaults={'name': 'Oregon'})
+"
 
 # Create a superuser for the public schema
 python manage.py createsuperuser
@@ -46,55 +62,53 @@ python manage.py runserver
 ## Admin Endpoints
 
 - `http://localhost:8000/admin/` - Django Admin for public schema
-- `http://localhost:8000/client/tenant1/admin/` - Django Admin for tenant1 schema
+- `http://localhost:8000/client/tenant1/washington/admin/` - Django Admin for tenant1 / Washington
 
 ## API Endpoints
 
+URL shape: `/client/{domain}/{region_code}/api/...`
+
 ### Shared API (Public Schema)
-- `GET /api/clients` - List all tenants
+- `GET /api/clients` - List all clients
 - `GET /api/domains` - List all domains
 
-### Client API (Tenant-specific)
-- `GET /client/{domain}/api/members` - List members
-- `POST /client/{domain}/api/members` - Create member
-- `GET /client/{domain}/api/members/{id}` - Get member detail
-- `PUT /client/{domain}/api/members/{id}` - Update member
-- `DELETE /client/{domain}/api/members/{id}` - Delete member
+### Client + Region API
+- `GET /client/{domain}/{region}/api/regions/current` - Current region
+- `GET /client/{domain}/{region}/api/members` - List members
+- `POST /client/{domain}/{region}/api/members` - Create member
+- `GET /client/{domain}/{region}/api/members/{id}` - Get member detail
+- `PUT /client/{domain}/{region}/api/members/{id}` - Update member
+- `DELETE /client/{domain}/{region}/api/members/{id}` - Delete member
 
-### API docs:
+### API docs
 - `http://localhost:8000/api/docs` - Shared API docs
-- `http://localhost:8000/client/{domain}/api/docs` - Client API docs
-
-Note: The API docs support testing the API endpoints.
+- `http://localhost:8000/client/{domain}/{region}/api/docs` - Client/region API docs
 
 ## Structure
 
-- `shared_app` - Contains shared models in the public schema (Client, Domain) accessible from all tenants
-- `tenant_app` - Contains tenant-specific models (e.g., Member) and api for each tenant schema
-- Django Ninja APIs in both apps
+- `shared_app` - Public schema models (`Client`, `Domain`)
+- `tenant_app` - Per-client schema models (`Region`, `Member`, `MemberNote`) and APIs
+- `starterapp/db/backends/hybrid_postgresql` - Hybrid ENGINE (django-tenants search_path + django-multitenant composite FKs)
+- `docs/django-multitenant-allowlist.md` - Allowed/denied django-multitenant features on vanilla Postgres
+- `docs/plans/2026-08-04-hybrid-region-tenancy.md` - Implementation plan
 
 ## Testing
 
-This project uses pytest for automated testing with test isolation between tenants.
-
 ```bash
-# Run all tests
 pytest
-
-# Run specific test file
-pytest tenant_app/tests/test_integration_members.py
 ```
+
+Tests cover cross-client isolation, same-client cross-region isolation, missing-region hard-fail, and composite FK creation.
 
 ## Additional Notes
 
-- Tenant schemas are automatically created and migrated when a Client is created (auto_create_schema = True)
-
-After modifying models in the tenant app, you can create and run migrations for all tenant schemas with the following commands:
+- Client schemas are created when a `Client` is saved (`auto_create_schema = True`).
+- Regions live **inside** each client schema (not in public).
+- Non-HTTP code must set both layers via `tenant_app.context.client_region_context(client, region)`.
+- After model changes:
 
 ```bash
 python manage.py makemigrations
 python manage.py migrate_schemas --tenant
 python manage.py migrate_schemas --shared
 ```
-
-

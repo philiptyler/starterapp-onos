@@ -53,6 +53,7 @@ INSTALLED_APPS = list(SHARED_APPS) + [app for app in TENANT_APPS if app not in S
 
 MIDDLEWARE = [
     'django_tenants.middleware.TenantSubfolderMiddleware',
+    'tenant_app.middleware.RegionSubfolderMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -88,7 +89,8 @@ WSGI_APPLICATION = 'starterapp.wsgi.application'
 
 DATABASES = {
     'default': {
-        'ENGINE': 'django_tenants.postgresql_backend',
+        # Hybrid: django-tenants search_path + django-multitenant composite FKs
+        'ENGINE': 'starterapp.db.backends.hybrid_postgresql',
         'NAME': 'starterapp',
         'USER': 'postgres',
         'PASSWORD': 'postgres',
@@ -96,6 +98,9 @@ DATABASES = {
         'PORT': '5432',
     }
 }
+
+# Fail closed on TenantForeignKey access without a current region
+TENANT_STRICT_MODE = True
 
 DATABASE_ROUTERS = (
     'django_tenants.routers.TenantSyncRouter',
